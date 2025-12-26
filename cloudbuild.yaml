@@ -1,0 +1,95 @@
+steps:
+  # Step 1: Build the API Docker image
+  - id: "build-image"
+    name: "gcr.io/cloud-builders/docker"
+    args:
+      [
+        "build",
+        "-t", 
+        "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:latest",
+        "."
+      ]
+  
+  # Step 2: Start temporary database for tests
+  - id: "start-test-db"
+    name: "gcr.io/cloud-builders/docker"
+    args:
+      [
+        "run",
+        "-d",
+        "--name=test-db",
+        "--network=cloudbuild",
+        "-e", "POSTGRES_USER=${_TEST_DB_USER}",
+        "-e", "POSTGRES_PASSWORD=${_TEST_DB_PASSWORD}",
+        "-e", "POSTGRES_DB=${_TEST_DB_NAME}",
+        "postgres:17"
+      ]
+  
+  # Step 3: Wait until test DB is ready
+  - id: "wait-for-db"
+    name: "gcr.io/cloud-builders/docker"
+    entrypoint: "bash"
+    args:
+      [
+        "-c",
+        "until docker exec test-db pg_isready -U ${_TEST_DB_USER}; do echo 'Waiting for DB...'; sleep 1; done"
+      ]
+
+  # Step 4: Run all tests
+  - id: "run-tests"
+    name: "gcr.io/cloud-builders/docker"
+    args:
+      [
+        "run",
+        "--rm",
+        "--network=cloudbuild",
+        "-e", "TEST_DB_USER=${_TEST_DB_USER}",
+        "-e", "TEST_DB_PASSWORD=${_TEST_DB_PASSWORD}",
+        "-e", "TEST_DB_HOST=${_TEST_DB_HOST}",
+        "-e", "TEST_DB_PORT=${_TEST_DB_PORT}",
+        "-e", "TEST_DB_NAME=${_TEST_DB_NAME}",
+        "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:latest",
+        "pytest"
+      ]
+
+  # Step 5: Push image if tests pass
+  - id: "push-image"
+    name: "gcr.io/cloud-builders/docker"
+    args: 
+     [
+      "push",
+      "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:latest"
+     ]
+  
+  # Step 6: Deploy to Cloud Run
+  - id: "deploy-cloud-run"
+    name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    entrypoint: "gcloud"
+    args:
+     [
+      "run", "deploy", "${_SERVICE}",
+      "--image", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_IMAGE}:latest",
+      "--region", "${_REGION}",
+      "--platform", "managed",
+      "--allow-unauthenticated",
+      "--service-account=cloud-run-sa@${PROJECT_ID}.iam.gserviceaccount.com",
+      "--add-cloudsql-instances=${_INSTANCE_CONNECTION}",
+      "--set-secrets",
+      "DB_USER=db-user:latest,DB_PASSWORD=db-password:latest,DB_NAME=db-name:latest,DB_HOST=db-host:latest,DB_PORT=db-port:latest"
+     ]
+
+
+substitutions:
+  _REGION: us-central1
+  _REPO: user-api
+  _IMAGE: user-api
+  _SERVICE: user-api
+  _INSTANCE_CONNECTION: festive-radar-482417-r2:us-central1:users-db
+
+  # Test DB
+  _TEST_DB_USER: postgres
+  _TEST_DB_PASSWORD: "1234"
+  _TEST_DB_NAME: test_users_db
+  _TEST_DB_HOST: test-db
+  _TEST_DB_PORT: "5432"
+
